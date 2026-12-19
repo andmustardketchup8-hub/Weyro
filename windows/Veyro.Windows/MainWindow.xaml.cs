@@ -45,7 +45,7 @@ public partial class MainWindow : Window
         {
             _server?.Stop();
             _server = null;
-            MessageBox.Show("Veyro could not start its local network service. Check whether ports 47831 and 47832 are available.\n\n" + ex.Message, "Veyro network error", MessageBoxButton.OK, MessageBoxImage.Error);
+            System.Windows.MessageBox.Show("Veyro could not start its local network service. Check whether ports 47831 and 47832 are available.\n\n" + ex.Message, "Veyro network error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
