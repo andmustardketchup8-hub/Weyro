@@ -1,18 +1,17 @@
 # Veyro
 
-Veyro is a Windows-to-Meta-Quest wireless display project.
+Veyro casts the live view from a Meta Quest headset to a Windows PC.
 
-## Local Wi-Fi milestone
+## Local Wi-Fi casting
 
-The current implementation supports a first local-network screen-sharing flow:
+1. Start Pairing in Veyro for Windows. The PC displays a six-digit code.
+2. Enter the code in Veyro VR on the Quest.
+3. Approve the headset request in the Windows app.
+4. Press Start Receiving in the Windows app.
+5. In Veyro VR, press Start Casting Headset View and approve the Android/Meta screen-capture permission prompt.
+6. Veyro sends the headset compositor view to the PC. The Windows app displays the live frames. The capture service is designed to continue while the user returns to a VR app.
 
-1. Start Pairing in the Windows app. It shows a six-digit code and listens for Quest discovery.
-2. Enter that code in Veyro VR. The headset discovers the PC over UDP and sends a pairing request.
-3. Approve Headset in the Windows app.
-4. Start Sharing on Windows.
-5. Select Accept & View in the headset to start the live screen feed.
-
-The Windows sender captures the primary monitor and streams JPEG frames over a local TCP/HTTP connection. The Quest client displays the feed full-screen inside its Android app.
+The Windows app is a receiver. It does not capture the Windows desktop and send it to the headset. Quest video capture uses Meta Horizon OS MediaProjection with user consent, and frame transport currently uses JPEG over the local network.
 
 ## Requirements
 
@@ -20,12 +19,13 @@ The Windows sender captures the primary monitor and streams JPEG frames over a l
 - Meta Quest 3 or Quest 3S
 - Both devices connected to the same Wi-Fi network
 - Allow Veyro through Windows Defender Firewall on private networks if Windows asks
+- Approve the system screen-capture permission on the headset
 
 ## Current limitations
 
-- Local Wi-Fi only. Internet relay and use away from the same network are not included.
-- The MJPEG video path is a functional prototype, not an optimized WebRTC streaming pipeline.
-- Computer audio is not included yet.
-- The Quest viewer is a full-screen Android app view, not yet a native 3D floating monitor in an OpenXR VR environment.
+- Local Wi-Fi only. Internet relay and remote-network use are not included.
+- Video is a functional MJPEG/JPEG frame prototype, not an optimized WebRTC pipeline; frame rate and image quality need device testing.
+- Headset audio is not yet transmitted, although the Meta MediaProjection API supports audio capture with a separate AudioPlaybackCapture implementation.
+- The Windows app shows a 2D preview window. A separate 3D/spatial viewer is not part of this version.
 - One headset client at a time.
-- CI build success does not replace testing on the actual Quest headset and Windows PC.
+- CI build success does not replace testing on Quest 3/3S hardware, including confirming that the capture service remains active while another immersive app is foregrounded.
