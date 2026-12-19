@@ -1,13 +1,31 @@
 # Veyro
 
-Veyro is a PC-to-Meta-Quest screen streaming project. The planned system has a Windows sender and an Android/Quest viewer, with six-digit pairing, explicit sharing consent, video and audio streaming, and a floating monitor experience.
+Veyro is a Windows-to-Meta-Quest wireless display project.
 
-## Target devices
-- Meta Quest 3S and Meta Quest 3
-- Windows 10 and Windows 11
+## Local Wi-Fi milestone
 
-## Development status
-This repository is the starting point for the Veyro implementation. A working release requires both sender and headset clients, a signaling/pairing path, and end-to-end testing on real hardware. Do not treat a successful CI compile as proof that streaming works on a headset.
+The current implementation supports a first local-network screen-sharing flow:
 
-## Initial milestone
-Build the project structure and CI pipelines first. The first usable milestone should support pairing and low-latency video on the same Wi-Fi network; internet relay and computer audio can follow once the local path is verified.
+1. Start Pairing in the Windows app. It shows a six-digit code and listens for Quest discovery.
+2. Enter that code in Veyro VR. The headset discovers the PC over UDP and sends a pairing request.
+3. Approve Headset in the Windows app.
+4. Start Sharing on Windows.
+5. Select Accept & View in the headset to start the live screen feed.
+
+The Windows sender captures the primary monitor and streams JPEG frames over a local TCP/HTTP connection. The Quest client displays the feed full-screen inside its Android app.
+
+## Requirements
+
+- Windows 10 or Windows 11
+- Meta Quest 3 or Quest 3S
+- Both devices connected to the same Wi-Fi network
+- Allow Veyro through Windows Defender Firewall on private networks if Windows asks
+
+## Current limitations
+
+- Local Wi-Fi only. Internet relay and use away from the same network are not included.
+- The MJPEG video path is a functional prototype, not an optimized WebRTC streaming pipeline.
+- Computer audio is not included yet.
+- The Quest viewer is a full-screen Android app view, not yet a native 3D floating monitor in an OpenXR VR environment.
+- One headset client at a time.
+- CI build success does not replace testing on the actual Quest headset and Windows PC.
