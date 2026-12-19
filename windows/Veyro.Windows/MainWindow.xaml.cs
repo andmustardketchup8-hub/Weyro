@@ -79,7 +79,7 @@ public partial class MainWindow : Window
 
     private void OnFrameReceived(byte[] jpeg)
     {
-        Dispatcher.BeginInvoke(() =>
+        Dispatcher.BeginInvoke(new Action(() =>
         {
             try
             {
@@ -101,7 +101,7 @@ public partial class MainWindow : Window
                 FrameStatus.Text = "Frame decode error";
                 StatusText.Text = "A frame arrived but could not be displayed: " + ex.Message;
             }
-        }, DispatcherPriority.Background);
+        }), DispatcherPriority.Background);
     }
 
     private void UpdateStatus(object? sender, EventArgs e)
