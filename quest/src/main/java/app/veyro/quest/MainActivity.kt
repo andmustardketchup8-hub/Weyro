@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var worker: Thread? = null
     @Volatile private var serverBase: String? = null
     @Volatile private var clientId: String = ""
+    @Volatile private var isCasting: Boolean = false
 
     private val captureLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
@@ -50,7 +51,8 @@ class MainActivity : ComponentActivity() {
                 putExtra(CaptureStreamService.EXTRA_RESULT_DATA, result.data)
             }
             if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(serviceIntent) else startService(serviceIntent)
-            statusText.text = "Casting started. You can return to your VR app; Veyro will keep sending the headset view."
+            isCasting = true
+            statusText.text = "Casting started. Return to your VR app; Veyro will keep sending the headset view in the background."
             castButton.visibility = View.GONE
             stopButton.visibility = View.VISIBLE
         } else {
@@ -116,6 +118,7 @@ class MainActivity : ComponentActivity() {
             visibility = View.GONE
             setOnClickListener {
                 stopService(Intent(this@MainActivity, CaptureStreamService::class.java))
+                isCasting = false
                 stopButton.visibility = View.GONE
                 castButton.visibility = View.VISIBLE
                 statusText.text = "Casting stopped."
@@ -153,8 +156,8 @@ class MainActivity : ComponentActivity() {
                     val state = JSONObject(httpGet(base + "/state?client=" + clientId)).optString("state", "disconnected")
                     when (state) {
                         "pending" -> updateStatus("Waiting for approval on the Windows PC...")
-                        "paired" -> updateStatus("Quest approved. Press Start Receiving on the PC.")
-                        "ready" -> showCastReady()
+                        "paired" -> if (!isCasting) updateStatus("Quest approved. Press Start Receiving on the PC.")
+                        "ready" -> if (isCasting) updateStatus("Casting is active. Return to your VR app to continue.") else showCastReady()
                         "disconnected" -> {
                             updateStatus("The PC connection was lost. Check Wi-Fi and pair again.")
                             break
@@ -173,7 +176,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showCastReady() {
+        if (isCasting) return
         mainHandler.post {
+            if (isCasting) return@post
             statusText.text = "PC is ready. Start casting to share what appears in your Quest headset. Android will ask for screen-capture permission."
             castButton.visibility = View.VISIBLE
             castButton.isEnabled = true
