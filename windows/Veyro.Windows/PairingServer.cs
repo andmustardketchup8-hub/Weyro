@@ -16,16 +16,10 @@ public sealed class PairingServer
     private TcpListener? _listener;
     private UdpClient? _udp;
     private CancellationTokenSource? _stop;
-    private bool _pairingEnabled;
-    private bool _pending;
-    private bool _approved;
-    private bool _sharing;
-    private bool _accepted;
-    private bool _declined;
+    private bool _pairingEnabled, _pending, _approved, _sharing, _accepted, _declined;
     private string _clientId = "";
 
     public PairingServer(string pairCode) => _pairCode = pairCode;
-
     public bool HasPendingRequest { get { lock (_gate) return _pending && !_approved; } }
     public bool IsApproved { get { lock (_gate) return _approved; } }
     public bool IsSharing { get { lock (_gate) return _sharing; } }
@@ -35,21 +29,13 @@ public sealed class PairingServer
         _stop = new CancellationTokenSource();
         _listener = new TcpListener(IPAddress.Any, HttpPort);
         _listener.Start();
-        _udp = new UdpClient(new IPEndPoint(IPAddress.Any, DiscoveryPort));
-        _udp.EnableBroadcast = true;
+        _udp = new UdpClient(new IPEndPoint(IPAddress.Any, DiscoveryPort)) { EnableBroadcast = true };
         lock (_gate) _pairingEnabled = true;
         _ = AcceptLoopAsync(_stop.Token);
         _ = DiscoveryLoopAsync(_stop.Token);
     }
 
-    public void ApprovePairing()
-    {
-        lock (_gate)
-        {
-            if (_pending) _approved = true;
-        }
-    }
-
+    public void ApprovePairing() { lock (_gate) { if (_pending) _approved = true; } }
     public void SetSharing(bool enabled)
     {
         lock (_gate)
@@ -63,12 +49,7 @@ public sealed class PairingServer
     {
         lock (_gate)
         {
-            _pairingEnabled = false;
-            _sharing = false;
-            _pending = false;
-            _approved = false;
-            _accepted = false;
-            _declined = false;
+            _pairingEnabled = _sharing = _pending = _approved = _accepted = _declined = false;
             _clientId = "";
         }
         try { _stop?.Cancel(); } catch { }
@@ -102,12 +83,10 @@ public sealed class PairingServer
             while (!token.IsCancellationRequested)
             {
                 UdpReceiveResult packet = await _udp!.ReceiveAsync(token);
-                string message = Encoding.UTF8.GetString(packet.Buffer);
-                string[] parts = message.Split('|');
+                string[] parts = Encoding.UTF8.GetString(packet.Buffer).Split('|');
                 bool enabled;
                 lock (_gate) enabled = _pairingEnabled;
                 if (!enabled || parts.Length < 2 || parts[0] != "VEYRO_DISCOVER" || parts[1] != _pairCode) continue;
-
                 string ip = GetLocalAddressFor(packet.RemoteEndPoint.Address);
                 byte[] reply = Encoding.UTF8.GetBytes("VEYRO_HOST|" + ip + "|" + HttpPort);
                 await _udp.SendAsync(reply, packet.RemoteEndPoint, token);
@@ -159,41 +138,41 @@ public sealed class PairingServer
                     case "/pair":
                     {
                         string code = query.GetValueOrDefault("code", "");
+                        bool valid;
                         lock (_gate)
                         {
-                            if (!_pairingEnabled || code != _pairCode)
+                            valid = _pairingEnabled && code == _pairCode && !string.IsNullOrWhiteSpace(clientId);
+                            if (valid)
                             {
-                                _ = WriteResponseAsync(stream, 403, "Forbidden", "application/json", "{\"ok\":false}", token);
-                                return;
+                                _clientId = clientId;
+                                _pending = true;
+                                _approved = _sharing = _accepted = _declined = false;
                             }
-                            _clientId = clientId;
-                            _pending = true;
-                            _approved = false;
-                            _sharing = false;
-                            _accepted = false;
-                            _declined = false;
+                        }
+                        if (!valid)
+                        {
+                            await WriteResponseAsync(stream, 403, "Forbidden", "application/json", "{\"ok\":false}", token);
+                            return;
                         }
                         await WriteJsonAsync(stream, new { ok = true, state = "pending" }, token);
                         return;
                     }
                     case "/state":
-                    {
-                        string state = GetState(clientId);
-                        await WriteJsonAsync(stream, new { state }, token);
+                        await WriteJsonAsync(stream, new { state = GetState(clientId) }, token);
                         return;
-                    }
                     case "/consent":
                     {
                         bool accept = query.GetValueOrDefault("accept", "0") == "1";
+                        bool valid;
                         lock (_gate)
                         {
-                            if (clientId != _clientId || !_approved || !_sharing)
-                            {
-                                await WriteResponseAsync(stream, 409, "Conflict", "application/json", "{\"ok\":false}", token);
-                                return;
-                            }
-                            _accepted = accept;
-                            _declined = !accept;
+                            valid = clientId == _clientId && _approved && _sharing;
+                            if (valid) { _accepted = accept; _declined = !accept; }
+                        }
+                        if (!valid)
+                        {
+                            await WriteResponseAsync(stream, 409, "Conflict", "application/json", "{\"ok\":false}", token);
+                            return;
                         }
                         await WriteJsonAsync(stream, new { ok = true }, token);
                         return;
@@ -237,10 +216,8 @@ public sealed class PairingServer
     private async Task StreamScreenAsync(NetworkStream stream, string clientId, CancellationToken token)
     {
         byte[] header = Encoding.ASCII.GetBytes(
-            "HTTP/1.1 200 OK\r\n" +
-            "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
-            "Pragma: no-cache\r\n" +
-            "Connection: close\r\n" +
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store, no-cache, must-revalidate\r\n" +
+            "Pragma: no-cache\r\nConnection: close\r\n" +
             "Content-Type: multipart/x-mixed-replace; boundary=veyroframe\r\n\r\n");
         await stream.WriteAsync(header, token);
         while (!token.IsCancellationRequested)
@@ -251,10 +228,8 @@ public sealed class PairingServer
             try
             {
                 byte[] jpeg = CaptureJpeg();
-                byte[] partHeader = Encoding.ASCII.GetBytes(
-                    "--veyroframe\r\nContent-Type: image/jpeg\r\nContent-Length: " +
-                    jpeg.Length + "\r\n\r\n");
-                await stream.WriteAsync(partHeader, token);
+                byte[] part = Encoding.ASCII.GetBytes("--veyroframe\r\nContent-Type: image/jpeg\r\nContent-Length: " + jpeg.Length + "\r\n\r\n");
+                await stream.WriteAsync(part, token);
                 await stream.WriteAsync(jpeg, token);
                 await stream.WriteAsync(Encoding.ASCII.GetBytes("\r\n"), token);
                 await Task.Delay(100, token);
@@ -269,9 +244,7 @@ public sealed class PairingServer
         Rectangle bounds = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);
         using var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
         using (Graphics graphics = Graphics.FromImage(bitmap))
-        {
             graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size);
-        }
 
         using var output = new MemoryStream();
         ImageCodecInfo codec = ImageCodecInfo.GetImageEncoders().First(x => x.MimeType == "image/jpeg");
@@ -287,8 +260,8 @@ public sealed class PairingServer
         foreach (string item in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             string[] pair = item.Split('=', 2);
-            values[Uri.UnescapeDataString(pair[0].Replace('+', ' '))] =
-                pair.Length > 1 ? Uri.UnescapeDataString(pair[1].Replace('+', ' ')) : "";
+            values[Uri.UnescapeDataString(pair[0].Replace('+', ' '))] = pair.Length > 1
+                ? Uri.UnescapeDataString(pair[1].Replace('+', ' ')) : "";
         }
         return values;
     }
@@ -308,19 +281,15 @@ public sealed class PairingServer
         return Encoding.ASCII.GetString(bytes.ToArray());
     }
 
-    private static async Task WriteJsonAsync(Stream stream, object value, CancellationToken token)
-    {
-        await WriteResponseAsync(stream, 200, "OK", "application/json", JsonSerializer.Serialize(value), token);
-    }
+    private static Task WriteJsonAsync(Stream stream, object value, CancellationToken token) =>
+        WriteResponseAsync(stream, 200, "OK", "application/json", JsonSerializer.Serialize(value), token);
 
     private static async Task WriteResponseAsync(Stream stream, int status, string reason, string contentType, string body, CancellationToken token)
     {
         byte[] bytes = Encoding.UTF8.GetBytes(body);
         byte[] header = Encoding.ASCII.GetBytes(
-            "HTTP/1.1 " + status + " " + reason + "\r\n" +
-            "Content-Type: " + contentType + "; charset=utf-8\r\n" +
-            "Content-Length: " + bytes.Length + "\r\n" +
-            "Connection: close\r\n\r\n");
+            "HTTP/1.1 " + status + " " + reason + "\r\nContent-Type: " + contentType + "; charset=utf-8\r\n" +
+            "Content-Length: " + bytes.Length + "\r\nConnection: close\r\n\r\n");
         await stream.WriteAsync(header, token);
         await stream.WriteAsync(bytes, token);
     }
