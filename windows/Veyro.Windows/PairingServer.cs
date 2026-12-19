@@ -1,6 +1,4 @@
-using System.Drawing;
 using System.IO;
-using System.Drawing.Imaging;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -17,13 +15,14 @@ public sealed class PairingServer
     private TcpListener? _listener;
     private UdpClient? _udp;
     private CancellationTokenSource? _stop;
-    private bool _pairingEnabled, _pending, _approved, _sharing, _accepted, _declined;
+    private bool _pairingEnabled, _pending, _approved, _receiving;
     private string _clientId = "";
 
+    public event Action<byte[]>? FrameReceived;
     public PairingServer(string pairCode) => _pairCode = pairCode;
     public bool HasPendingRequest { get { lock (_gate) return _pending && !_approved; } }
     public bool IsApproved { get { lock (_gate) return _approved; } }
-    public bool IsSharing { get { lock (_gate) return _sharing; } }
+    public bool IsReceiving { get { lock (_gate) return _receiving; } }
 
     public void Start()
     {
@@ -37,20 +36,16 @@ public sealed class PairingServer
     }
 
     public void ApprovePairing() { lock (_gate) { if (_pending) _approved = true; } }
-    public void SetSharing(bool enabled)
+    public void SetReceiving(bool enabled)
     {
-        lock (_gate)
-        {
-            _sharing = enabled && _approved && !_declined;
-            if (!_sharing) _accepted = false;
-        }
+        lock (_gate) _receiving = enabled && _approved;
     }
 
     public void Stop()
     {
         lock (_gate)
         {
-            _pairingEnabled = _sharing = _pending = _approved = _accepted = _declined = false;
+            _pairingEnabled = _receiving = _pending = _approved = false;
             _clientId = "";
         }
         try { _stop?.Cancel(); } catch { }
@@ -119,81 +114,78 @@ public sealed class PairingServer
                 string requestLine = await ReadLineAsync(stream, token);
                 if (string.IsNullOrWhiteSpace(requestLine)) return;
                 string[] requestParts = requestLine.Split(' ');
-                if (requestParts.Length < 2 || requestParts[0] != "GET")
-                {
-                    await WriteResponseAsync(stream, 405, "Method Not Allowed", "text/plain", "GET only", token);
-                    return;
-                }
+                if (requestParts.Length < 2) return;
+                string method = requestParts[0];
                 string target = requestParts[1];
-                while (!string.IsNullOrEmpty(await ReadLineAsync(stream, token))) { }
+                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                while (true)
+                {
+                    string line = await ReadLineAsync(stream, token);
+                    if (line.Length == 0) break;
+                    int colon = line.IndexOf(':');
+                    if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+                }
+
                 if (!Uri.TryCreate("http://veyro.local" + target, UriKind.Absolute, out Uri? uri))
                 {
                     await WriteResponseAsync(stream, 400, "Bad Request", "text/plain", "Bad request", token);
                     return;
                 }
-
                 Dictionary<string, string> query = ParseQuery(uri.Query);
                 string clientId = query.GetValueOrDefault("client", "");
-                switch (uri.AbsolutePath)
+
+                if (method == "GET" && uri.AbsolutePath == "/pair")
                 {
-                    case "/pair":
+                    bool valid;
+                    lock (_gate)
                     {
-                        string code = query.GetValueOrDefault("code", "");
-                        bool valid;
-                        lock (_gate)
+                        valid = _pairingEnabled && query.GetValueOrDefault("code", "") == _pairCode &&
+                                !string.IsNullOrWhiteSpace(clientId);
+                        if (valid)
                         {
-                            valid = _pairingEnabled && code == _pairCode && !string.IsNullOrWhiteSpace(clientId);
-                            if (valid)
-                            {
-                                _clientId = clientId;
-                                _pending = true;
-                                _approved = _sharing = _accepted = _declined = false;
-                            }
+                            _clientId = clientId;
+                            _pending = true;
+                            _approved = _receiving = false;
                         }
-                        if (!valid)
-                        {
-                            await WriteResponseAsync(stream, 403, "Forbidden", "application/json", "{\"ok\":false}", token);
-                            return;
-                        }
-                        await WriteJsonAsync(stream, new { ok = true, state = "pending" }, token);
+                    }
+                    if (!valid)
+                    {
+                        await WriteResponseAsync(stream, 403, "Forbidden", "application/json", "{\"ok\":false}", token);
                         return;
                     }
-                    case "/state":
-                        await WriteJsonAsync(stream, new { state = GetState(clientId) }, token);
-                        return;
-                    case "/consent":
-                    {
-                        bool accept = query.GetValueOrDefault("accept", "0") == "1";
-                        bool valid;
-                        lock (_gate)
-                        {
-                            valid = clientId == _clientId && _approved && _sharing;
-                            if (valid) { _accepted = accept; _declined = !accept; }
-                        }
-                        if (!valid)
-                        {
-                            await WriteResponseAsync(stream, 409, "Conflict", "application/json", "{\"ok\":false}", token);
-                            return;
-                        }
-                        await WriteJsonAsync(stream, new { ok = true }, token);
-                        return;
-                    }
-                    case "/stream":
-                    {
-                        bool allowed;
-                        lock (_gate) allowed = clientId == _clientId && _approved && _sharing && _accepted && !_declined;
-                        if (!allowed)
-                        {
-                            await WriteResponseAsync(stream, 403, "Forbidden", "text/plain", "Viewing has not been accepted", token);
-                            return;
-                        }
-                        await StreamScreenAsync(stream, clientId, token);
-                        return;
-                    }
-                    default:
-                        await WriteResponseAsync(stream, 404, "Not Found", "text/plain", "Not found", token);
-                        return;
+                    await WriteJsonAsync(stream, new { ok = true, state = "pending" }, token);
+                    return;
                 }
+
+                if (method == "GET" && uri.AbsolutePath == "/state")
+                {
+                    await WriteJsonAsync(stream, new { state = GetState(clientId) }, token);
+                    return;
+                }
+
+                if (method == "POST" && uri.AbsolutePath == "/frame")
+                {
+                    bool allowed;
+                    lock (_gate) allowed = clientId == _clientId && _approved && _receiving && _pairingEnabled;
+                    if (!allowed)
+                    {
+                        await WriteResponseAsync(stream, 409, "Conflict", "text/plain", "Receiver is not ready", token);
+                        return;
+                    }
+                    if (!headers.TryGetValue("Content-Length", out string? lengthText) ||
+                        !int.TryParse(lengthText, out int length) || length <= 0 || length > 12_000_000)
+                    {
+                        await WriteResponseAsync(stream, 413, "Payload Too Large", "text/plain", "Invalid frame size", token);
+                        return;
+                    }
+                    byte[] frame = new byte[length];
+                    await ReadExactlyAsync(stream, frame, token);
+                    FrameReceived?.Invoke(frame);
+                    await WriteResponseAsync(stream, 200, "OK", "text/plain", "OK", token);
+                    return;
+                }
+
+                await WriteResponseAsync(stream, 404, "Not Found", "text/plain", "Not found", token);
             }
             catch (OperationCanceledException) { }
             catch (IOException) { }
@@ -206,53 +198,21 @@ public sealed class PairingServer
     {
         lock (_gate)
         {
-            if (clientId != _clientId || !_pending) return "disconnected";
-            if (_declined) return "declined";
+            if (clientId != _clientId || !_pending || !_pairingEnabled) return "disconnected";
             if (!_approved) return "pending";
-            if (!_sharing) return "paired";
-            return _accepted ? "streaming" : "offer";
+            return _receiving ? "ready" : "paired";
         }
     }
 
-    private async Task StreamScreenAsync(NetworkStream stream, string clientId, CancellationToken token)
+    private static async Task ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken token)
     {
-        byte[] header = Encoding.ASCII.GetBytes(
-            "HTTP/1.1 200 OK\r\nCache-Control: no-store, no-cache, must-revalidate\r\n" +
-            "Pragma: no-cache\r\nConnection: close\r\n" +
-            "Content-Type: multipart/x-mixed-replace; boundary=veyroframe\r\n\r\n");
-        await stream.WriteAsync(header, token);
-        while (!token.IsCancellationRequested)
+        int offset = 0;
+        while (offset < buffer.Length)
         {
-            bool active;
-            lock (_gate) active = clientId == _clientId && _sharing && _accepted && !_declined;
-            if (!active) break;
-            try
-            {
-                byte[] jpeg = CaptureJpeg();
-                byte[] part = Encoding.ASCII.GetBytes("--veyroframe\r\nContent-Type: image/jpeg\r\nContent-Length: " + jpeg.Length + "\r\n\r\n");
-                await stream.WriteAsync(part, token);
-                await stream.WriteAsync(jpeg, token);
-                await stream.WriteAsync(Encoding.ASCII.GetBytes("\r\n"), token);
-                await Task.Delay(100, token);
-            }
-            catch (OperationCanceledException) { break; }
-            catch { break; }
+            int read = await stream.ReadAsync(buffer.AsMemory(offset, buffer.Length - offset), token);
+            if (read == 0) throw new EndOfStreamException("Frame upload ended early.");
+            offset += read;
         }
-    }
-
-    private static byte[] CaptureJpeg()
-    {
-        Rectangle bounds = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);
-        using var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
-        using (Graphics graphics = Graphics.FromImage(bitmap))
-            graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size);
-
-        using var output = new MemoryStream();
-        ImageCodecInfo codec = ImageCodecInfo.GetImageEncoders().First(x => x.MimeType == "image/jpeg");
-        using var parameters = new EncoderParameters(1);
-        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 62L);
-        bitmap.Save(output, codec, parameters);
-        return output.ToArray();
     }
 
     private static Dictionary<string, string> ParseQuery(string query)
@@ -261,8 +221,8 @@ public sealed class PairingServer
         foreach (string item in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             string[] pair = item.Split('=', 2);
-            values[Uri.UnescapeDataString(pair[0].Replace('+', ' '))] = pair.Length > 1
-                ? Uri.UnescapeDataString(pair[1].Replace('+', ' ')) : "";
+            values[Uri.UnescapeDataString(pair[0].Replace('+', ' '))] =
+                pair.Length > 1 ? Uri.UnescapeDataString(pair[1].Replace('+', ' ')) : "";
         }
         return values;
     }
@@ -274,7 +234,7 @@ public sealed class PairingServer
         while (true)
         {
             int count = await stream.ReadAsync(one.AsMemory(0, 1), token);
-            if (count == 0) break;
+            if (count == 0) return bytes.Count == 0 ? "" : Encoding.ASCII.GetString(bytes.ToArray());
             if (one[0] == 10) break;
             if (one[0] != 13) bytes.Add(one[0]);
             if (bytes.Count > 8192) throw new IOException("HTTP header line too long.");
