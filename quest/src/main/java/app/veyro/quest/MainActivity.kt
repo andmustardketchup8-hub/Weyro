@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
     private val captureLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+        if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null) {
             val serviceIntent = Intent(this, CaptureStreamService::class.java).apply {
                 action = CaptureStreamService.ACTION_START
                 putExtra(CaptureStreamService.EXTRA_HOST, serverBase)
