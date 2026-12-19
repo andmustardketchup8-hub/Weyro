@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -63,7 +64,7 @@ class CaptureStreamService : Service() {
         client = intent.getStringExtra(EXTRA_CLIENT) ?: ""
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
         val data = parcelableIntent(intent, EXTRA_RESULT_DATA)
-        if (host.isBlank() || client.isBlank() || data == null || resultCode != RESULT_OK) {
+        if (host.isBlank() || client.isBlank() || data == null || resultCode != Activity.RESULT_OK) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -94,8 +95,9 @@ class CaptureStreamService : Service() {
 
     private fun startCapture() {
         val metrics = DisplayMetrics()
+        val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         @Suppress("DEPRECATION")
-        (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
+        windowManager.defaultDisplay.getRealMetrics(metrics)
         // Use a 16:9 capture surface. Horizon OS fills this surface from its compositor.
         val width = 1920
         val height = 1080
@@ -238,7 +240,12 @@ class CaptureStreamService : Service() {
         try { workerThread?.quitSafely() } catch (_: Exception) { }
         workerThread = null
         workerHandler = null
-        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE) else @Suppress("DEPRECATION") stopForeground(true)
+        if (Build.VERSION.SDK_INT >= 24) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
         stopSelf()
     }
 
