@@ -2,7 +2,8 @@ package app.veyro.quest
 
 import android.app.Activity
 import android.content.Context
-import android.graphics.BitmapFactory
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.Handler
@@ -14,13 +15,9 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -35,13 +32,32 @@ class MainActivity : Activity() {
     private lateinit var codeInput: EditText
     private lateinit var statusText: TextView
     private lateinit var connectButton: Button
-    private lateinit var acceptButton: Button
-    private lateinit var declineButton: Button
-    private lateinit var videoView: ImageView
-    private lateinit var mainPanel: LinearLayout
+    private lateinit var castButton: Button
+    private lateinit var stopButton: Button
     @Volatile private var worker: Thread? = null
     @Volatile private var serverBase: String? = null
     @Volatile private var clientId: String = ""
+
+    private val captureLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val serviceIntent = Intent(this, CaptureStreamService::class.java).apply {
+                action = CaptureStreamService.ACTION_START
+                putExtra(CaptureStreamService.EXTRA_HOST, serverBase)
+                putExtra(CaptureStreamService.EXTRA_CLIENT, clientId)
+                putExtra(CaptureStreamService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(CaptureStreamService.EXTRA_RESULT_DATA, result.data)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(serviceIntent) else startService(serviceIntent)
+            statusText.text = "Casting started. You can return to your VR app; Veyro will keep sending the headset view."
+            castButton.visibility = View.GONE
+            stopButton.visibility = View.VISIBLE
+        } else {
+            statusText.text = "Screen capture permission was declined. No headset video is being sent."
+            castButton.isEnabled = true
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,33 +68,26 @@ class MainActivity : Activity() {
              View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
              View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(0xFF080D18.toInt()) }
-        videoView = ImageView(this).apply {
-            visibility = View.GONE
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(0xFF000000.toInt())
-        }
-        root.addView(videoView, FrameLayout.LayoutParams(-1, -1))
-
-        mainPanel = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(34), dp(24), dp(34), dp(24))
+            setPadding(dp(38), dp(28), dp(38), dp(28))
+            setBackgroundColor(0xFF080D18.toInt())
         }
         val title = TextView(this).apply {
             text = "VEYRO VR"
-            textSize = 32f
+            textSize = 34f
             setTextColor(0xFFFFFFFF.toInt())
             gravity = Gravity.CENTER
         }
         val subtitle = TextView(this).apply {
-            text = "Connect to your Windows PC"
-            textSize = 16f
+            text = "Cast your headset view to your PC"
+            textSize = 17f
             setTextColor(0xFFB8C3D8.toInt())
             gravity = Gravity.CENTER
         }
         codeInput = EditText(this).apply {
-            hint = "6-digit pairing code"
+            hint = "6-digit PC pairing code"
             inputType = InputType.TYPE_CLASS_NUMBER
             setTextColor(0xFFFFFFFF.toInt())
             setHintTextColor(0xFF8B96AA.toInt())
@@ -92,30 +101,33 @@ class MainActivity : Activity() {
             setOnClickListener { beginConnection() }
         }
         statusText = TextView(this).apply {
-            text = "Start Pairing in the Windows app, then enter its code here."
+            text = "Start Pairing in Veyro for Windows, then enter its code."
             textSize = 15f
             setTextColor(0xFFD0D9E8.toInt())
             gravity = Gravity.CENTER
         }
-        acceptButton = Button(this).apply {
-            text = "ACCEPT & VIEW"
+        castButton = Button(this).apply {
+            text = "START CASTING HEADSET VIEW"
             visibility = View.GONE
-            setOnClickListener { submitConsent(true) }
+            setOnClickListener { requestCapturePermission() }
         }
-        declineButton = Button(this).apply {
-            text = "DECLINE"
+        stopButton = Button(this).apply {
+            text = "STOP CASTING"
             visibility = View.GONE
-            setOnClickListener { submitConsent(false) }
+            setOnClickListener {
+                stopService(Intent(this@MainActivity, CaptureStreamService::class.java))
+                stopButton.visibility = View.GONE
+                castButton.visibility = View.VISIBLE
+                statusText.text = "Casting stopped."
+            }
         }
-
-        mainPanel.addView(title, LinearLayout.LayoutParams(-1, -2))
-        mainPanel.addView(subtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        mainPanel.addView(codeInput, LinearLayout.LayoutParams(dp(430), dp(72)).apply { topMargin = dp(30) })
-        mainPanel.addView(connectButton, LinearLayout.LayoutParams(dp(330), dp(64)).apply { topMargin = dp(14) })
-        mainPanel.addView(statusText, LinearLayout.LayoutParams(dp(600), -2).apply { topMargin = dp(20) })
-        mainPanel.addView(acceptButton, LinearLayout.LayoutParams(dp(330), dp(62)).apply { topMargin = dp(18) })
-        mainPanel.addView(declineButton, LinearLayout.LayoutParams(dp(330), dp(56)).apply { topMargin = dp(8) })
-        root.addView(mainPanel, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        root.addView(title, LinearLayout.LayoutParams(-1, -2))
+        root.addView(subtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        root.addView(codeInput, LinearLayout.LayoutParams(dp(440), dp(72)).apply { topMargin = dp(30) })
+        root.addView(connectButton, LinearLayout.LayoutParams(dp(360), dp(64)).apply { topMargin = dp(14) })
+        root.addView(statusText, LinearLayout.LayoutParams(dp(620), -2).apply { topMargin = dp(22) })
+        root.addView(castButton, LinearLayout.LayoutParams(dp(390), dp(64)).apply { topMargin = dp(18) })
+        root.addView(stopButton, LinearLayout.LayoutParams(dp(330), dp(60)).apply { topMargin = dp(18) })
         setContentView(root)
     }
 
@@ -128,86 +140,55 @@ class MainActivity : Activity() {
         worker?.interrupt()
         clientId = UUID.randomUUID().toString()
         connectButton.isEnabled = false
-        acceptButton.visibility = View.GONE
-        declineButton.visibility = View.GONE
-        statusText.text = "Finding your PC on the Wi-Fi network..."
+        castButton.visibility = View.GONE
+        statusText.text = "Finding your PC on Wi-Fi..."
         worker = Thread {
             try {
                 val base = discoverPc(code)
                 serverBase = base
-                val pairResult = JSONObject(httpGet(base + "/pair?code=" + code + "&client=" + clientId))
-                if (!pairResult.optBoolean("ok", false)) throw IOException("The PC rejected the pairing code.")
-                updateStatus("Pairing request sent. Approve this headset on the Windows PC.")
+                val pair = JSONObject(httpGet(base + "/pair?code=" + code + "&client=" + clientId))
+                if (!pair.optBoolean("ok", false)) throw IOException("The PC rejected the pairing code.")
+                updateStatus("Pairing request sent. Approve the headset on the Windows PC.")
                 while (!Thread.currentThread().isInterrupted) {
                     val state = JSONObject(httpGet(base + "/state?client=" + clientId)).optString("state", "disconnected")
                     when (state) {
-                        "pending" -> updateStatus("Waiting for you to approve this headset on the PC.")
-                        "paired" -> updateStatus("PC approved. Waiting for Start Sharing on the PC.")
-                        "offer" -> showViewingPrompt()
-                        "streaming" -> {
-                            mainHandler.post {
-                                mainPanel.visibility = View.GONE
-                                videoView.visibility = View.VISIBLE
-                            }
-                            streamMjpeg(base + "/stream?client=" + clientId)
-                            mainHandler.post {
-                                videoView.visibility = View.GONE
-                                mainPanel.visibility = View.VISIBLE
-                                codeInput.visibility = View.VISIBLE
-                                connectButton.visibility = View.VISIBLE
-                                statusText.visibility = View.VISIBLE
-                            }
-                            updateStatus("The stream ended. Connect again to restart.")
-                            break
-                        }
-                        "declined" -> {
-                            updateStatus("The viewing request was declined.")
-                            break
-                        }
-                        else -> {
-                            updateStatus("The PC connection was lost. Check both devices and try again.")
+                        "pending" -> updateStatus("Waiting for approval on the Windows PC...")
+                        "paired" -> updateStatus("Quest approved. Press Start Receiving on the PC.")
+                        "ready" -> showCastReady()
+                        "disconnected" -> {
+                            updateStatus("The PC connection was lost. Check Wi-Fi and pair again.")
                             break
                         }
                     }
-                    Thread.sleep(850)
+                    Thread.sleep(900)
                 }
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
             } catch (e: Exception) {
-                updateStatus("Could not connect: " + (e.message ?: "Check Wi-Fi and the pairing code."))
+                updateStatus("Could not connect: " + (e.message ?: "Check the Wi-Fi connection and code."))
             } finally {
-                mainHandler.post {
-                    connectButton.isEnabled = true
-                    acceptButton.visibility = View.GONE
-                    declineButton.visibility = View.GONE
-                }
+                mainHandler.post { connectButton.isEnabled = true }
             }
-        }.apply { name = "VeyroConnection"; start() }
+        }.apply { name = "VeyroPairing"; start() }
     }
 
-    private fun showViewingPrompt() {
+    private fun showCastReady() {
         mainHandler.post {
-            statusText.text = "Your PC is ready to share its screen. Accept to view it in the headset."
-            acceptButton.isEnabled = true
-            declineButton.isEnabled = true
-            acceptButton.visibility = View.VISIBLE
-            declineButton.visibility = View.VISIBLE
+            statusText.text = "PC is ready. Start casting to share what appears in your Quest headset. Android will ask for screen-capture permission."
+            castButton.visibility = View.VISIBLE
+            castButton.isEnabled = true
         }
     }
 
-    private fun submitConsent(accept: Boolean) {
-        val base = serverBase ?: return
-        val id = clientId
-        acceptButton.isEnabled = false
-        declineButton.isEnabled = false
-        Thread {
-            try {
-                httpGet(base + "/consent?client=" + id + "&accept=" + if (accept) "1" else "0")
-                updateStatus(if (accept) "Accepted. Opening the PC screen..." else "You declined the screen-sharing request.")
-            } catch (e: Exception) {
-                updateStatus("Could not send your choice. Please reconnect.")
-            }
-        }.start()
+    private fun requestCapturePermission() {
+        val base = serverBase
+        if (base.isNullOrBlank()) {
+            statusText.text = "Connect to the PC first."
+            return
+        }
+        castButton.isEnabled = false
+        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        captureLauncher.launch(manager.createScreenCaptureIntent())
     }
 
     private fun discoverPc(code: String): String {
@@ -222,13 +203,11 @@ class MainActivity : Activity() {
                 socket.soTimeout = 3000
                 socket.bind(InetSocketAddress(0))
                 val payload = ("VEYRO_DISCOVER|" + code).toByteArray(Charsets.UTF_8)
-                val packet = DatagramPacket(payload, payload.size, InetAddress.getByName("255.255.255.255"), 47832)
-                socket.send(packet)
+                socket.send(DatagramPacket(payload, payload.size, InetAddress.getByName("255.255.255.255"), 47832))
                 val buffer = ByteArray(512)
                 val reply = DatagramPacket(buffer, buffer.size)
                 socket.receive(reply)
-                val response = String(reply.data, 0, reply.length, Charsets.UTF_8)
-                val parts = response.split("|")
+                val parts = String(reply.data, 0, reply.length, Charsets.UTF_8).split("|")
                 if (parts.size < 3 || parts[0] != "VEYRO_HOST") throw IOException("Invalid response from the PC.")
                 return "http://" + parts[1] + ":" + parts[2]
             }
@@ -246,65 +225,11 @@ class MainActivity : Activity() {
         try {
             val status = connection.responseCode
             val input = if (status in 200..299) connection.inputStream else connection.errorStream
-            val response = input?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val body = input?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             if (status !in 200..299) throw IOException("PC returned HTTP " + status + ".")
-            return response
+            return body
         } finally {
             connection.disconnect()
-        }
-    }
-
-    private fun streamMjpeg(address: String) {
-        val connection = URL(address).openConnection() as HttpURLConnection
-        connection.connectTimeout = 5000
-        connection.readTimeout = 10000
-        try {
-            connection.connect()
-            if (connection.responseCode != 200) throw IOException("The PC did not start the video stream.")
-            BufferedInputStream(connection.inputStream).use { input ->
-                while (!Thread.currentThread().isInterrupted) {
-                    val boundary = readAsciiLine(input) ?: break
-                    if (!boundary.startsWith("--veyroframe")) continue
-                    var contentLength = -1
-                    while (true) {
-                        val line = readAsciiLine(input) ?: break
-                        if (line.isEmpty()) break
-                        if (line.startsWith("Content-Length:", true)) {
-                            contentLength = line.substringAfter(":").trim().toIntOrNull() ?: -1
-                        }
-                    }
-                    if (contentLength <= 0 || contentLength > 20_000_000) continue
-                    val jpeg = ByteArray(contentLength)
-                    readFully(input, jpeg)
-                    input.read()
-                    input.read()
-                    val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: continue
-                    mainHandler.post { videoView.setImageBitmap(bitmap) }
-                }
-            }
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun readAsciiLine(input: BufferedInputStream): String? {
-        val bytes = ByteArrayOutputStream()
-        while (true) {
-            val value = input.read()
-            if (value < 0) return if (bytes.size() == 0) null else bytes.toString("US-ASCII")
-            if (value == 10) break
-            if (value != 13) bytes.write(value)
-            if (bytes.size() > 8192) throw IOException("Video header was too long.")
-        }
-        return bytes.toString("US-ASCII")
-    }
-
-    private fun readFully(input: BufferedInputStream, target: ByteArray) {
-        var offset = 0
-        while (offset < target.size) {
-            val count = input.read(target, offset, target.size - offset)
-            if (count < 0) throw IOException("The video connection ended.")
-            offset += count
         }
     }
 
